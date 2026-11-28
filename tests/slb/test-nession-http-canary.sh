@@ -84,7 +84,7 @@ if grep -q '\*\.bestnathan\.top' "$FULL"; then
   echo 'full private block must not authorize a wildcard' >&2
   exit 1
 fi
-[ "$(grep -c 'server_name ' "$FULL")" -eq 2 ]
+[ "$(grep -cE '^[[:space:]]*server_name ' "$FULL")" -eq 2 ]
 printf 'PASS: full private block is exact-host only and excludes public MCP\n'
 
 # Deterministic validator rejects the two unsafe rendered mutations.
