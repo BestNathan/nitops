@@ -1,0 +1,105 @@
+{
+  "kind": "nitops-slb-higress-trust-policy",
+  "version": 1,
+  "issue": 17,
+  "source": {
+    "repository": "BestNathan/nession",
+    "policyPath": "scripts/ci/site-registry/gateway-policy.fixture.json",
+    "policySha256": "6bd5834915dba08f409272643a14e00659106416a334e960d586ae2aee3825b3",
+    "revision": "378794ddf00f61b28563a9068f89ed69c5369fa6",
+    "revisionRequirement": "exact-40-hex-at-consumption",
+    "registryHash": "254a632f49048cc580235bc7448e29a7f57de4332d6157d39fc57339aa5911ec"
+  },
+  "entrypoint": {
+    "id": "private-slb",
+    "trustBoundary": "lan-vpn",
+    "tlsTerminator": "slb",
+    "certificateRef": "wildcard-cert-manager",
+    "upstream": {
+      "service": "higress-gateway.higress-system.svc.cluster.local",
+      "protocol": "http",
+      "port": 80,
+      "tls": false,
+      "exposure": "private-upstream"
+    }
+  },
+  "mode": "canary",
+  "canary": {
+    "host": "staging-canary-nession.bestnathan.top",
+    "targetHost": "staging-nession.bestnathan.top",
+    "publishedDns": false,
+    "routerPolicy": "deny"
+  },
+  "hostCount": 23,
+  "privateHosts": [
+    "agent-nession.bestnathan.top",
+    "agent.nession.bestnathan.top",
+    "nession.bestnathan.top",
+    "preprod-agent-nession.bestnathan.top",
+    "preprod-nession.bestnathan.top",
+    "preprod-ui-nession.bestnathan.top",
+    "preprod.agent.nession.bestnathan.top",
+    "preprod.nession.bestnathan.top",
+    "preprod.ui.nession.bestnathan.top",
+    "staging-01-agent-nession.bestnathan.top",
+    "staging-01-nession.bestnathan.top",
+    "staging-01-ui-nession.bestnathan.top",
+    "staging-01.agent.nession.bestnathan.top",
+    "staging-01.nession.bestnathan.top",
+    "staging-01.ui.nession.bestnathan.top",
+    "staging-agent-nession.bestnathan.top",
+    "staging-nession.bestnathan.top",
+    "staging-ui-nession.bestnathan.top",
+    "staging.agent.nession.bestnathan.top",
+    "staging.nession.bestnathan.top",
+    "staging.ui.nession.bestnathan.top",
+    "ui-nession.bestnathan.top",
+    "ui.nession.bestnathan.top"
+  ],
+  "publicHosts": [
+    "staging-mcp-nession.bestnathan.top"
+  ],
+  "disabledPublicHosts": [
+    "mcp-nession.bestnathan.top"
+  ],
+  "headers": {
+    "host": "exact-target",
+    "xRealIp": "remote-addr",
+    "xForwardedFor": "remote-addr-only",
+    "xForwardedProto": "https",
+    "xForwardedHost": "exact-target",
+    "xForwardedPort": "443",
+    "forwarded": "drop",
+    "upgrade": "map-upgrade"
+  },
+  "streaming": {
+    "proxyHttpVersion": "1.1",
+    "proxyReadTimeoutSeconds": 3600,
+    "proxySendTimeoutSeconds": 3600,
+    "proxyBuffering": false,
+    "proxyCache": false,
+    "proxySocketKeepalive": true,
+    "higressStreamIdleTimeoutSeconds": 180,
+    "requiredHeartbeatMaxSeconds": 150,
+    "recommendedHeartbeatSeconds": 20
+  },
+  "trustedSource": {
+    "model": "slb-hostnetwork-node",
+    "approvedProxySourcesRef": "SLB_NODE_SET",
+    "higressUseRemoteAddress": true,
+    "higressXffNumTrustedHops": 0,
+    "higressSchemeSource": "transport-tls",
+    "higressXfpTrust": "ignored",
+    "nodePortPublicExposure": "prohibited",
+    "residualRisk": "nodeport-and-hostnetwork-share-node-snat-identity"
+  },
+  "deny": {
+    "wildcardServerName": "reject",
+    "unknownHost": "fallthrough-legacy-default",
+    "hostSniMismatch": "reject",
+    "httpsUpstreamForMigratedHosts": "reject",
+    "clientSuppliedForwardingHeaders": "drop",
+    "publicHostOnPrivateEntrypoint": "reject",
+    "disabledHostOnPrivateEntrypoint": "reject"
+  }
+}

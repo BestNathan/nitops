@@ -14,6 +14,8 @@ data:
     PROBE_HOST=${PROBE_HOST:-argocd.bestnathan.top}
     OPENSSL_BIN=${OPENSSL_BIN:-openssl}
     CA_BUNDLE=${CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}
+    CONF_DIR=${CONF_DIR:-/etc/nginx/conf.d}
+    MAIN_CONF=${MAIN_CONF:-/etc/nginx/nginx.conf}
     RELOADER_SETTLE_SECONDS=${RELOADER_SETTLE_SECONDS:-10}
     RELOAD_MIN_INTERVAL=${RELOAD_MIN_INTERVAL:-30}
     VERIFY_ATTEMPTS=${VERIFY_ATTEMPTS:-6}
@@ -22,6 +24,7 @@ data:
     CURRENT="$STATE_DIR/current"
     PREVIOUS="$STATE_DIR/previous"
     VERIFIED_FILE="$STATE_DIR/verified-fingerprint"
+    CONFIG_VERIFIED_FILE="$STATE_DIR/verified-config-fingerprint"
     RUN_DIR="$STATE_DIR/run"
     mkdir -p "$GEN_DIR" "$RUN_DIR"
     LAST_RELOAD=${LAST_RELOAD:-0}
@@ -34,6 +37,14 @@ data:
     current_fingerprint() {
       [ -s "$CURRENT/tls.crt" ] && [ -s "$CURRENT/tls.key" ] || return 1
       cat "$CURRENT/tls.crt" "$CURRENT/tls.key" | sha256sum | cut -d' ' -f1
+    }
+
+    config_fingerprint() {
+      [ -f "$MAIN_CONF" ] || return 1
+      files=$(find "$CONF_DIR" -maxdepth 1 -type f -name '*.conf' | sort)
+      [ -n "$files" ] || return 1
+      # shellcheck disable=SC2086
+      cat "$MAIN_CONF" $files 2>/dev/null | sha256sum | cut -d' ' -f1
     }
 
     candidate_serial() {
@@ -192,10 +203,44 @@ data:
       return 0
     }
 
+    # ConfigMap edits do not reload nginx by themselves. Detect a changed
+    # nginx.conf/conf.d fingerprint, prove the candidate with nginx -t, then
+    # reload; a failed candidate keeps the last known-good workers serving.
+    run_config_once() {
+      cand=$(config_fingerprint) || return 1
+      verified=$(cat "$CONFIG_VERIFIED_FILE" 2>/dev/null || :)
+      if [ "$cand" = "$verified" ]; then return 0; fi
+      sleep "$RELOADER_SETTLE_SECONDS"
+      confirmed=$(config_fingerprint) || return 1
+      [ "$confirmed" = "$cand" ] || return 1
+      if ! timeout 20 nginx -t; then
+        printf 'site config test failed; keeping last-known-good config\n' >&2
+        return 1
+      fi
+      if ! timeout 20 nginx -s reload; then
+        printf 'site config reload failed; keeping last-known-good config\n' >&2
+        return 1
+      fi
+      printf '%s' "$cand" > "$CONFIG_VERIFIED_FILE"
+      printf 'reloaded site config fingerprint=%s\n' "$cand"
+      return 0
+    }
+
+    run_cycle() {
+      cert_status=0
+      config_status=0
+      run_once || cert_status=$?
+      run_config_once || config_status=$?
+      if [ "$cert_status" -eq 0 ] && [ "$config_status" -eq 0 ]; then
+        return 0
+      fi
+      return 1
+    }
+
     main() {
       delay=10
       while true; do
-        if run_once; then
+        if run_cycle; then
           delay=10
         else
           delay=$((delay * 2))

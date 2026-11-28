@@ -37,3 +37,11 @@ if grep -q 'proxy_pass' router/nginx/nession-deny-only.conf; then
   echo 'deny-only config must not proxy' >&2; exit 1
 fi
 printf 'PASS: MCP-only allowlist, exact /mcp, verified HTTPS upstream, private denial\n'
+
+# The nitops HTTP canary alias is never published; it must match the deny regex.
+if ! printf '%s\n' staging-canary-nession.bestnathan.top |
+    grep -Eq '^([a-z0-9-]+-)?nession\.bestnathan\.top$'; then
+  echo 'canary alias is not denied by the router regex' >&2
+  exit 1
+fi
+printf 'PASS: HTTP canary alias is denied by the legacy router regex\n'

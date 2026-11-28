@@ -1,0 +1,19 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: hk-nession-public
+  namespace: hk-gateway-tls
+  annotations:
+    argocd.argoproj.io/sync-wave: "20"
+spec:
+  secretName: hk-nession-public-tls
+  issuerRef:
+    name: letsencrypt-production
+    kind: ClusterIssuer
+    group: cert-manager.io
+  dnsNames:
+    - staging-mcp-nession.bestnathan.top
+  duration: 2160h
+  renewBefore: 720h
+  privateKey:
+    rotationPolicy: Always

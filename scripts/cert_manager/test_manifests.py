@@ -92,6 +92,72 @@ class ManifestContracts(unittest.TestCase):
         self.assertEqual(production["spec"]["dnsNames"], ["*.bestnathan.top"])
         self.assertEqual(production["spec"]["privateKey"]["rotationPolicy"], "Always")
 
+    def test_hk_public_certificate_is_narrow_and_separately_delivered(self):
+        certificate_path = (
+            ROOT / "components/cert-manager/hk-gateway-tls/certificate-hk-nession-public.yaml"
+        )
+        certificate = yaml.safe_load(certificate_path.read_text())
+        self.assertEqual(certificate["kind"], "Certificate")
+        self.assertEqual(certificate["metadata"]["name"], "hk-nession-public")
+        self.assertEqual(certificate["metadata"]["namespace"], "hk-gateway-tls")
+        self.assertEqual(
+            certificate["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "20")
+        spec = certificate["spec"]
+        self.assertEqual(spec["secretName"], "hk-nession-public-tls")
+        self.assertNotEqual(spec["secretName"], "bestnathan-top-tls")
+        self.assertEqual(spec["issuerRef"], {
+            "name": "letsencrypt-production",
+            "kind": "ClusterIssuer",
+            "group": "cert-manager.io",
+        })
+        self.assertEqual(spec["dnsNames"], ["staging-mcp-nession.bestnathan.top"])
+        self.assertFalse(any("*" in name for name in spec["dnsNames"]))
+        self.assertEqual(spec["privateKey"]["rotationPolicy"], "Always")
+        self.assertEqual(spec["duration"], "2160h")
+        self.assertEqual(spec["renewBefore"], "720h")
+
+        namespace = yaml.safe_load(
+            (ROOT / "components/cert-manager/hk-gateway-tls/namespace.yaml").read_text())
+        self.assertEqual(namespace["metadata"]["name"], "hk-gateway-tls")
+        self.assertEqual(
+            namespace["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "-10")
+
+        role = yaml.safe_load(
+            (ROOT / "components/cert-manager/hk-gateway-tls/role-hk-cert-reader.yaml").read_text())
+        self.assertEqual(role["metadata"]["namespace"], "hk-gateway-tls")
+        self.assertEqual(len(role["rules"]), 1)
+        self.assertEqual(role["rules"][0]["resources"], ["secrets"])
+        self.assertEqual(role["rules"][0]["resourceNames"], ["hk-nession-public-tls"])
+        self.assertEqual(role["rules"][0]["verbs"], ["get"])
+        binding = yaml.safe_load(
+            (ROOT / "components/cert-manager/hk-gateway-tls/"
+             "rolebinding-hk-cert-reader.yaml").read_text())
+        self.assertEqual(binding["roleRef"]["name"], "hk-cert-reader")
+        self.assertEqual(binding["subjects"], [{
+            "kind": "ServiceAccount",
+            "name": "hk-cert-reader",
+            "namespace": "hk-gateway-tls",
+        }])
+        service_account = yaml.safe_load(
+            (ROOT / "components/cert-manager/hk-gateway-tls/"
+             "serviceaccount-hk-cert-reader.yaml").read_text())
+        self.assertEqual(service_account["metadata"]["name"], "hk-cert-reader")
+
+        # The HK key/secret must never be mounted by the SLB, and cert-manager
+        # must remain the only writer of hk-nession-public-tls.
+        slb_text = "\n".join(
+            path.read_text()
+            for path in (ROOT / "components/slb").rglob("*.yaml")
+        )
+        self.assertNotIn("hk-nession-public-tls", slb_text)
+        writers = []
+        for path in ROOT.glob("components/**/*.yaml"):
+            for item in docs(str(path.relative_to(ROOT))):
+                if (item.get("kind") in {"Secret", "SealedSecret"} and
+                        item.get("metadata", {}).get("name") == "hk-nession-public-tls"):
+                    writers.append(str(path))
+        self.assertEqual(writers, [])
+
     def test_cloudflare_secret_is_strict_sealed_token(self):
         sealed = docs("components/cert-manager/secrets/*.yaml")
         self.assertEqual(len(sealed), 1)
@@ -146,7 +212,17 @@ class ManifestContracts(unittest.TestCase):
             "CertManagerScrapeDown",
             "CertManagerSyncErrors",
         })
-        self.assertNotIn("public", rules_text)
+        hk_group = next(group for group in groups if group["name"] == "cert-manager-hk")
+        hk_alerts = {rule["alert"] for rule in hk_group["rules"]}
+        self.assertEqual(hk_alerts, {
+            "HkPublicCertificateNotReady",
+            "HkPublicCertificateExpiring",
+            "HkPublicCertificateMetricsAbsent",
+        })
+        hk_expressions = "\n".join(rule["expr"] for rule in hk_group["rules"])
+        self.assertIn('namespace="hk-gateway-tls"', hk_expressions)
+        self.assertIn('name="hk-nession-public"', hk_expressions)
+        self.assertNotIn('job="blackbox-public"', rules_text)
         expiry = next(
             rule
             for group in groups
@@ -191,6 +267,7 @@ class ManifestContracts(unittest.TestCase):
         root = ROOT / "components/slb"
         kustomization = yaml.safe_load((root / "kustomization.yaml").read_text())
         self.assertIn("nginx-proxy/configmap-reloader.yaml", kustomization["resources"])
+        self.assertIn("nginx-proxy/configmap-nession-http.yaml", kustomization["resources"])
         daemonset = yaml.safe_load((root / "nginx-proxy/daemonset.yaml").read_text())
         pod = daemonset["spec"]["template"]["spec"]
         self.assertTrue(pod["hostNetwork"])
@@ -234,12 +311,19 @@ class ManifestContracts(unittest.TestCase):
         self.assertEqual(volumes["certs-active"]["emptyDir"]["medium"], "Memory")
         self.assertEqual(volumes["nginx-run"], {"name": "nginx-run", "emptyDir": {}})
         self.assertEqual(
+            [source["configMap"]["name"]
+             for source in volumes["nginx-sites"]["projected"]["sources"]],
+            ["nginx-sites", "nginx-sites-nession"],
+        )
+        self.assertEqual(
             volumes["reloader-script"]["configMap"]["name"], "nginx-reloader-script"
         )
 
         script = yaml.safe_load(
             (root / "nginx-proxy/configmap-reloader.yaml").read_text()
         )["data"]["cert-reloader.sh"]
+        self.assertIn("config_fingerprint", script)
+        self.assertIn("run_config_once", script)
         expected_checksum = hashlib.sha256(script.encode()).hexdigest()
         annotations = daemonset["spec"]["template"]["metadata"]["annotations"]
         self.assertEqual(annotations["checksum/slb-reloader"], expected_checksum)

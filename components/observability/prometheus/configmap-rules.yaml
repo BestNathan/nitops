@@ -38,6 +38,26 @@ data:
             labels: {severity: warning}
             annotations:
               summary: cert-manager controller synchronization errors continue
+      - name: cert-manager-hk
+        rules:
+          - alert: HkPublicCertificateNotReady
+            expr: certmanager_certificate_ready_status{namespace="hk-gateway-tls",name="hk-nession-public",condition="True"} == 0
+            for: 5m
+            labels: {severity: critical}
+            annotations:
+              summary: HK public SAN Certificate is not Ready
+          - alert: HkPublicCertificateExpiring
+            expr: (certmanager_certificate_expiration_timestamp_seconds{namespace="hk-gateway-tls",name="hk-nession-public"} > 0) and (time() > certmanager_certificate_expiration_timestamp_seconds{namespace="hk-gateway-tls",name="hk-nession-public"} - 21 * 86400)
+            for: 15m
+            labels: {severity: warning}
+            annotations:
+              summary: HK public SAN certificate expires within 21 days
+          - alert: HkPublicCertificateMetricsAbsent
+            expr: absent(certmanager_certificate_expiration_timestamp_seconds{namespace="hk-gateway-tls",name="hk-nession-public"})
+            for: 5m
+            labels: {severity: critical}
+            annotations:
+              summary: HK public SAN Certificate metrics are absent
       - name: edge-tls-lan
         rules:
           - alert: LanSlbTlsProbeFailed
