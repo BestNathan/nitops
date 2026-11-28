@@ -4,9 +4,11 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 TMP=$(mktemp -d /tmp/nitops-reloader-test.XXXXXX)
 trap 'rm -rf "$TMP"' EXIT
-mkdir -p "$TMP/bin" "$TMP/certs" "$TMP/state" "$TMP/ca"
+mkdir -p "$TMP/bin" "$TMP/certs" "$TMP/state" "$TMP/ca" "$TMP/conf.d"
 REAL_OPENSSL=$(command -v openssl)
 export REAL_OPENSSL
+printf 'events {}\nhttp { include /etc/nginx/conf.d/*.conf; }\n' > "$TMP/nginx.conf"
+printf 'server { listen 80; server_name base; }\n' > "$TMP/conf.d/00-base.conf"
 
 # Build a real trust chain: root CA -> intermediate CA -> wildcard leaf.
 "$REAL_OPENSSL" req -x509 -newkey rsa:2048 -sha256 -nodes -days 2 \
@@ -74,6 +76,8 @@ export PATH="$TMP/bin:$PATH"
 export CALL_LOG="$TMP/calls"
 export CERT_DIR="$TMP/certs"
 export STATE_DIR="$TMP/state"
+export CONF_DIR="$TMP/conf.d"
+export MAIN_CONF="$TMP/nginx.conf"
 export CA_BUNDLE="$TMP/ca/root.pem"
 export PROBE_HOST=argocd.bestnathan.top
 export CERT_RELOADER_SOURCE_ONLY=1
@@ -166,3 +170,47 @@ run_once
 assert_current "$FP_B"
 [ "$(cat "$STATE_DIR/verified-fingerprint")" = "$FP_B" ]
 printf 'PASS: sidecar restart reconciles pending rotation\n'
+
+# 9. A ConfigMap (conf.d) change is detected without a certificate change.
+reset_calls
+printf 'server { listen 80; server_name base2; }\n' > "$TMP/conf.d/00-base.conf"
+if ! run_config_once; then echo 'config change was not reloaded' >&2; exit 1; fi
+grep -q -- '-t' "$CALL_LOG"
+grep -q -- '-s reload' "$CALL_LOG"
+[ "$(cat "$STATE_DIR/verified-config-fingerprint")" = "$(config_fingerprint)" ]
+printf 'PASS: config change reloads nginx and records the fingerprint\n'
+
+# 10. An unchanged config is a no-op.
+reset_calls
+run_config_once
+if grep -q -- '-s reload' "$CALL_LOG"; then echo 'unchanged config unexpectedly reloaded' >&2; exit 1; fi
+printf 'PASS: unchanged config is a no-op\n'
+
+# 11. An invalid config never replaces the last-known-good workers.
+VERIFIED_CONFIG=$(cat "$STATE_DIR/verified-config-fingerprint")
+printf 'server { this is not valid nginx; }\n' > "$TMP/conf.d/00-base.conf"
+export NGINX_TEST_FAIL=1
+reset_calls
+if run_config_once; then echo 'invalid config unexpectedly succeeded' >&2; exit 1; fi
+export NGINX_TEST_FAIL=0
+grep -q -- '-t' "$CALL_LOG"
+if grep -q -- '-s reload' "$CALL_LOG"; then echo 'invalid config was reloaded' >&2; exit 1; fi
+[ "$(cat "$STATE_DIR/verified-config-fingerprint")" = "$VERIFIED_CONFIG" ]
+printf 'PASS: invalid config keeps the last-known-good serving config\n'
+
+# 12. Fixing the config after a failed candidate reloads it.
+printf 'server { listen 80; server_name base3; }\n' > "$TMP/conf.d/00-base.conf"
+reset_calls
+run_config_once
+grep -q -- '-s reload' "$CALL_LOG"
+[ "$(cat "$STATE_DIR/verified-config-fingerprint")" = "$(config_fingerprint)" ]
+printf 'PASS: corrected config reloads after a failed candidate\n'
+
+# 13. A certificate failure does not block a valid config reload.
+cp "$TMP/ca/leafA.key" "$CERT_DIR/tls.key"
+printf 'server { listen 80; server_name base4; }\n' > "$TMP/conf.d/00-base.conf"
+reset_calls
+if run_cycle; then echo 'broken certificate unexpectedly succeeded' >&2; exit 1; fi
+grep -q -- '-s reload' "$CALL_LOG"
+[ "$(cat "$STATE_DIR/verified-config-fingerprint")" = "$(config_fingerprint)" ]
+printf 'PASS: certificate failure does not block a valid config reload\n'

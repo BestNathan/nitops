@@ -14,7 +14,7 @@ spec:
       labels:
         app: nginx-proxy
       annotations:
-        checksum/slb-reloader: "a485684901ed2dab1a14e9edee32f7a01e669bc495094d5aaffef889882bc9d1"
+        checksum/slb-reloader: "c98f440d6a850044946d490e2f93c20d42a603eb59b026ac9fb42c3cf4fba224"
     spec:
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
@@ -105,8 +105,13 @@ spec:
           configMap:
             name: nginx-config
         - name: nginx-sites
-          configMap:
-            name: nginx-sites
+          projected:
+            defaultMode: 0644
+            sources:
+              - configMap:
+                  name: nginx-sites
+              - configMap:
+                  name: nginx-sites-nession
         - name: nfs-root
           persistentVolumeClaim:
             claimName: slb-nfs
