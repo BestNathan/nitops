@@ -5,6 +5,7 @@ evaluation_interval: 15s
 
 group_eval_order:
   - cert-manager
+  - cert-manager-hk
   - edge-tls-lan
 
 tests:
@@ -51,3 +52,61 @@ tests:
               instance: cert-manager.cert-manager.svc:9402
             exp_annotations:
               summary: Prometheus cannot scrape cert-manager
+
+  - interval: 15s
+    input_series:
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{namespace="hk-gateway-tls",name="hk-nession-public"}'
+        values: "1000x120"
+      - series: 'certmanager_certificate_ready_status{namespace="hk-gateway-tls",name="hk-nession-public",condition="True"}'
+        values: "1x120"
+    alert_rule_test:
+      - alertname: HkPublicCertificateExpiring
+        eval_time: 30m
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: hk-gateway-tls
+              name: hk-nession-public
+            exp_annotations:
+              summary: HK public SAN certificate expires within 21 days
+      - alertname: HkPublicCertificateNotReady
+        eval_time: 30m
+        exp_alerts: []
+
+  - interval: 15s
+    input_series:
+      - series: 'certmanager_certificate_ready_status{namespace="hk-gateway-tls",name="hk-nession-public",condition="True"}'
+        values: "0x120"
+    alert_rule_test:
+      - alertname: HkPublicCertificateNotReady
+        eval_time: 30m
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: hk-gateway-tls
+              name: hk-nession-public
+              condition: "True"
+            exp_annotations:
+              summary: HK public SAN Certificate is not Ready
+
+  - interval: 15s
+    input_series:
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{namespace="hk-gateway-tls",name="hk-nession-public"}'
+        values: "9999999999x120"
+    alert_rule_test:
+      - alertname: HkPublicCertificateExpiring
+        eval_time: 30m
+        exp_alerts: []
+
+  - interval: 15s
+    input_series: []
+    alert_rule_test:
+      - alertname: HkPublicCertificateMetricsAbsent
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: hk-gateway-tls
+              name: hk-nession-public
+            exp_annotations:
+              summary: HK public SAN Certificate metrics are absent

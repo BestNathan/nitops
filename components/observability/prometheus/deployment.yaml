@@ -17,7 +17,7 @@ spec:
       labels:
         app: prometheus
       annotations:
-        checksum/prometheus-config: "9b50fba5d9d5bc32d0b15b347036d914eef8208edd3c8d66ad8da9ede14ee7c7"
+        checksum/prometheus-config: "2c3cc404e577e477a99e23e93377a9253702b9f5737fafef0585b39094084929"
     spec:
       serviceAccountName: prometheus
       containers:
