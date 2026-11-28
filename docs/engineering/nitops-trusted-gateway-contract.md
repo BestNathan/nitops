@@ -43,19 +43,23 @@ fails on any drift.
    `X-Forwarded-Port`, and clears `Forwarded`. `X-Forwarded-For` must be
    `$remote_addr`, never `$proxy_add_x_forwarded_for`; client-supplied
    forwarding headers therefore cannot enter Higress through the SLB.
-5. **Single edge redirect.** The `:80` block returns one `308` to `https` for
+5. **Host/SNI consistency.** The TLS block rejects a request when
+   `$ssl_server_name` does not equal `$host` (`return 444`). A client cannot
+   present SNI for one reviewed host and send a different Host on the same
+   connection; clients that omit SNI are rejected for these exact hosts.
+6. **Single edge redirect.** The `:80` block returns one `308` to `https` for
    the same exact host set. The HTTPS block proxies directly; no second redirect
    is generated at SLB.
-6. **Higress does not trust forwarded scheme.** The observed HCM is
+7. **Higress does not trust forwarded scheme.** The observed HCM is
    `use_remote_address: true`, `xff_num_trusted_hops: 0`, no scheme override.
    Scheme is transport-derived. A migrated host must therefore be routable on
    the HTTP listener without an ingress TLS redirect. The MCP staging ingress is
    excluded until Nession/GitOps removes its TLS block / `ssl-redirect`
    annotation; that is the merge-order dependency that reverted nitops PR #15.
-7. **Scoped, not global.** No global trusted-hop, XFF, HCM or redirect setting
+8. **Scoped, not global.** No global trusted-hop, XFF, HCM or redirect setting
    is changed. Unrelated tenants and `nhome.local` keep their existing
    semantics.
-8. **No public NodePort.** The router forwards only 80/443; NodePorts 31693
+9. **No public NodePort.** The router forwards only 80/443; NodePorts 31693
    (HTTP) and 32077 (HTTPS) are not published. NodePort/public exposure of the
    Nession routes remains prohibited.
 

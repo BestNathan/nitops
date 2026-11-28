@@ -54,6 +54,7 @@ REQUIRED_TRUST = {
 REQUIRED_DENY = {
     "wildcardServerName": "reject",
     "unknownHost": "fallthrough-legacy-default",
+    "hostSniMismatch": "reject",
     "httpsUpstreamForMigratedHosts": "reject",
     "clientSuppliedForwardingHeaders": "drop",
     "publicHostOnPrivateEntrypoint": "reject",
@@ -274,6 +275,7 @@ def render_site_conf(policy, mode=None):
         "    ssl_ciphers         HIGH:!aNULL:!MD5;",
         "",
         "    location / {",
+        "        if ($ssl_server_name != $host) { return 444; }",
         "        proxy_pass " + upstream + ";",
         "        proxy_http_version " + streaming["proxyHttpVersion"] + ";",
         "        proxy_set_header Host " + host_header + ";",
@@ -339,6 +341,8 @@ def validate_rendered(conf, policy, mode=None):
 
     if conf.count("return 308 https://$host$request_uri;") != 1:
         fail("edge-redirect", "the :80 block must redirect exactly once")
+    if conf.count("if ($ssl_server_name != $host) { return 444; }") != 1:
+        fail("host-sni-consistency", "TLS Host/SNI mismatches must be rejected")
     if "proxy_pass https://" in conf or "proxy_ssl_" in conf:
         fail("higress-tls-dependency", "migrated private hosts must not use a TLS hop")
     if "$proxy_add_x_forwarded_for" in conf:

@@ -96,6 +96,7 @@
   "deny": {
     "wildcardServerName": "reject",
     "unknownHost": "fallthrough-legacy-default",
+    "hostSniMismatch": "reject",
     "httpsUpstreamForMigratedHosts": "reject",
     "clientSuppliedForwardingHeaders": "drop",
     "publicHostOnPrivateEntrypoint": "reject",

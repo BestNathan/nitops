@@ -202,6 +202,13 @@ class RenderTests(unittest.TestCase):
             contract.validate_rendered(conf, self.policy, "canary")
         self.assertIn("edge-redirect", str(caught.exception))
 
+    def test_rendered_missing_host_sni_check_is_rejected(self):
+        conf = contract.render_site_conf(self.policy, "canary").replace(
+            "        if ($ssl_server_name != $host) { return 444; }\n", "")
+        with self.assertRaises(contract.PolicyError) as caught:
+            contract.validate_rendered(conf, self.policy, "canary")
+        self.assertIn("host-sni-consistency", str(caught.exception))
+
     def test_configmap_drift_is_rejected(self):
         text = contract.render_configmap(self.policy, "canary").replace(
             "proxy_set_header X-Forwarded-Proto https;",

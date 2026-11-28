@@ -32,6 +32,7 @@ data:
         ssl_ciphers         HIGH:!aNULL:!MD5;
 
         location / {
+            if ($ssl_server_name != $host) { return 444; }
             proxy_pass http://higress-gateway.higress-system.svc.cluster.local:80;
             proxy_http_version 1.1;
             proxy_set_header Host staging-nession.bestnathan.top;
