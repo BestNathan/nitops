@@ -94,10 +94,10 @@ Other live checks:
   `45482f06-7264-45d7-a883-9c7a7d4ef8b8`. Scheme is transport-derived; XFP is
   not trusted.
 
-The local 23-host matrix produced `200`/zero redirects on every node; the
-per-endpoint request IDs retained below come from the HK-origin probe that
-exercised the same four private HTTP endpoints (one 200 and one MCP 401 per
-endpoint):
+The local matrix produced `200`/zero redirects for the 12 canonical hosts on
+every node (the 11 nested legacy names are covered above); the per-endpoint
+request IDs retained below come from the HK-origin probe that exercised the
+same four private HTTP endpoints (one 200 and one MCP 401 per endpoint):
 
 | Higress endpoint | 200 request ID | 401 MCP request ID |
 |---|---|---|
