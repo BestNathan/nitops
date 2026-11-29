@@ -23,7 +23,7 @@
       "exposure": "private-upstream"
     }
   },
-  "mode": "canary",
+  "mode": "full",
   "canary": {
     "host": "staging-canary-nession.bestnathan.top",
     "targetHost": "staging-nession.bestnathan.top",

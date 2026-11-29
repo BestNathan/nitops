@@ -1,7 +1,9 @@
 # nitops trusted gateway contract (SLB → Higress)
 
-Status: in-repo contract and inert canary implemented; live enforcement and
-cutover receipts are **Pending** (see the checklist). Parent:
+Status: in-repo contract implemented; the 23 reviewed private hosts are promoted
+to full mode on 2026-11-29. Live per-node and negative evidence is recorded in
+the promotion readback referenced from nitops#17. HK/nsible-owned consumers and
+the remaining operational gates are listed below. Parent:
 BestNathan/nession#4719. Child: nitops#17.
 
 This contract covers the nitops-owned private entrypoint only: LAN/VPN client ->
@@ -16,7 +18,7 @@ until the parent cutover retires it (#4588).
 |---|---|
 | `components/slb/nession-http/policy.json` | Reviewed interface fixture: exact private host set, canary alias, upstream, header/streaming/trust invariants, pinned Nession revision |
 | `scripts/slb/gateway_contract.py` | Deterministic renderer/validator; `check` fails on ConfigMap drift and on unsafe mutations |
-| `components/slb/nginx-proxy/configmap-nession-http.yaml` | Rendered ConfigMap (canary mode); mounted through a projected `nginx-sites` volume |
+| `components/slb/nginx-proxy/configmap-nession-http.yaml` | Rendered ConfigMap (full mode); mounted through a projected `nginx-sites` volume |
 | `scripts/slb/test_gateway_contract.py`, `tests/slb/test-nession-http-canary.sh` | Deterministic policy/render tests and real `nginx -t` |
 | `docs/engineering/inventory/2026-11-28-higress-slb-baseline.md` | Sanitized live baseline with timestamps, commands and observed source model |
 
@@ -43,10 +45,14 @@ fails on any drift.
    `X-Forwarded-Port`, and clears `Forwarded`. `X-Forwarded-For` must be
    `$remote_addr`, never `$proxy_add_x_forwarded_for`; client-supplied
    forwarding headers therefore cannot enter Higress through the SLB.
-5. **Host/SNI consistency.** The TLS block rejects a request when
-   `$ssl_server_name` does not equal `$host` (`return 444`). A client cannot
-   present SNI for one reviewed host and send a different Host on the same
-   connection; clients that omit SNI are rejected for these exact hosts.
+5. **Host/SNI consistency for the reviewed private set.** Each exact-host TLS
+   block rejects a request when `$ssl_server_name` does not equal `$host`
+   (`return 444`). A request whose Host is one reviewed private host and whose
+   SNI is a different reviewed private host is therefore rejected by the
+   selected exact block. Nginx re-selects the virtual server from the Host
+   header after TLS, so a mismatch whose Host is not in this set falls to the
+   legacy wildcard block; that legacy path is unchanged and outside this
+   private block. Clients that omit SNI are rejected for these exact hosts.
 6. **Single edge redirect.** The `:80` block returns one `308` to `https` for
    the same exact host set. The HTTPS block proxies directly; no second redirect
    is generated at SLB.
@@ -89,29 +95,21 @@ If the LAN/VPN boundary cannot be proven, require an authenticated-encryption
 listener (mTLS or a per-entrypoint token) before enabling HTTP across the final
 segment.
 
-## Canary and promotion
+## Full private rollout and rollback
 
-The checked-in ConfigMap is **canary mode**: exactly one exact host,
-`staging-canary-nession.bestnathan.top`, rewrites `Host` to the real private host
-`staging-nession.bestnathan.top` and proxies over HTTP. The alias is not
-published in AdGuard, is not in the Nession registry, and the legacy router
-returns `444` for it (it matches the Nession deny regex). It is a probe
-instrument, not a site.
+The checked-in ConfigMap is **full mode**: the 23 reviewed private FQDNs are
+exact `server_name` values on both the `:80` redirect and the `:443` TLS block.
+The SLB terminates TLS with the managed wildcard and proxies plaintext HTTP to
+Higress. The public MCP staging host and the disabled production MCP host are
+not in this block.
 
-Off-path probe (repeat on every SLB node; `<SLB_NODE_IP>` is one of the four
-worker/control-plane addresses):
+The inert canary alias `staging-canary-nession.bestnathan.top` remains available
+as a rollback rendering. Render it explicitly with `--mode canary`; it rewrites
+`Host` to `staging-nession.bestnathan.top` and proxies over HTTP. The alias is
+not published in AdGuard, is not in the Nession registry, and the legacy router
+returns `444` for it. It is a probe instrument, not a site.
 
-```sh
-curl -sk --resolve staging-canary-nession.bestnathan.top:443:<SLB_NODE_IP> \
-  https://staging-canary-nession.bestnathan.top/ -o /dev/null -w '%{http_code}\n'
-```
-
-Expected: `200` and the Nession title, not `Welcome to Higress!`. Correlate the
-request in the Higress access log (`authority=staging-nession.bestnathan.top`,
-`route_name=nession/nession-server-staging`, `response_code=200`); record the
-`request_id` for the cutover receipt.
-
-Promotion to all 23 reviewed hosts (after the probe and the parent's approval):
+Promotion and readback commands:
 
 ```sh
 # 1. Review and edit mode in components/slb/nession-http/policy.json: "full"
@@ -119,9 +117,17 @@ python3 scripts/slb/gateway_contract.py render \
   > components/slb/nginx-proxy/configmap-nession-http.yaml
 python3 scripts/slb/gateway_contract.py check \
   --nession-dir <reviewed-nession-checkout>
-# 2. Open a PR, review the exact host diff, merge only under the approved rollout.
+# 2. Open a PR, review the exact 23-host diff, merge under the approved rollout.
 # 3. ArgoCD syncs components/slb; the config-reloader sidecar proves and reloads.
+# 4. Repeat on every SLB node with ordinary trust (no -k):
+curl --resolve staging-nession.bestnathan.top:443:<SLB_NODE_IP> \
+  https://staging-nession.bestnathan.top/ -o /dev/null -w '%{http_code}\n'
 ```
+
+Expected: `200` (or an application `401` for an authenticated route), no `308`
+on the HTTPS request, and the Nession title/route rather than
+`Welcome to Higress!`. Correlate the request in the Higress access log
+(`authority=<host>`, route-specific `route_name`, `response_code`, `request_id`).
 
 Rollback: set `mode` back to `canary` and re-render, or revert the ConfigMap
 commit. The sidecar reloads the previous file; no certificate, DNS or legacy
@@ -180,18 +186,19 @@ remain **Pending** live evidence in the parent gate.
 All commands below require an authorized operator and the approved rollout; none
 is performed by this repository change.
 
-1. **Off-path canary on every SLB node** (after ArgoCD syncs the inert canary):
-   the curl above plus the Higress access-log correlation and `request_id`.
+1. **Off-path canary on every SLB node:** completed before promotion on
+   2026-11-29 (200 and the Nession title on all four nodes) and retained as the
+   rollback rendering; the canary alias is still not published.
 2. **MCP HTTP dependency (Nession/GitOps):** remove the `tls` block and
    `higress.io/ssl-redirect: "true"` from `nession/nession-mcp-staging`
    (separate Nession-reviewed change, #4708/#4588 order), then verify
    `config_dump` has no `scheme_redirect` on the host's `:80` virtual host.
    Only then run an authenticated MCP `initialize`/`tools/list` probe; capture a
    unique request ID and do not replay unsafe POSTs.
-3. **Full private rollout:** promote `mode: full`, sync, then probe all 23 hosts
-   on every SLB node over ordinary-trust HTTPS (no `-k`); assert no loop, the
-   correct backend title/route, and `nhome.local` plus unrelated sites
-   unchanged. Record serials and request IDs.
+3. **Full private rollout:** `mode: full` is checked in and synced; probe all 23
+   hosts on every SLB node over ordinary-trust HTTPS (no `-k`); assert no loop,
+   the correct backend title/route, and `nhome.local` plus unrelated sites
+   unchanged. Record serials and request IDs in the promotion readback.
 4. **Negative source/header probes:** direct Higress `:31693` with a forged
    `X-Forwarded-Proto: https`, unsigned `X-Forwarded-For`, a public/disabled
    Host and a mismatched Host/SNI; record `403`/`404`/no-auth-bypass evidence and
