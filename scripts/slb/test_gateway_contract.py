@@ -25,6 +25,7 @@ class PolicyValidationTests(unittest.TestCase):
 
     def test_reviewed_fixture_is_valid(self):
         self.assertTrue(contract.validate_policy(self.policy))
+        self.assertEqual(self.policy["mode"], "full")
         self.assertEqual(len(self.policy["privateHosts"]), 23)
         self.assertEqual(self.policy["publicHosts"],
                          ["staging-mcp-nession.bestnathan.top"])
@@ -96,9 +97,15 @@ class RenderTests(unittest.TestCase):
     def setUp(self):
         self.policy = policy_copy()
 
-    def test_checked_in_canary_configmap_matches_render(self):
+    def test_checked_in_full_configmap_matches_render(self):
         text = contract.CONFIGMAP_PATH.read_text(encoding="utf-8")
         conf = contract.check_configmap(text, self.policy)
+        self.assertIn("server_name " + " ".join(self.policy["privateHosts"]) + ";", conf)
+        self.assertIn("proxy_set_header Host $host;", conf)
+
+    def test_canary_mode_remains_renderable_for_rollback(self):
+        text = contract.render_configmap(self.policy, "canary")
+        conf = contract.check_configmap(text, self.policy, "canary")
         self.assertIn("server_name staging-canary-nession.bestnathan.top;", conf)
         self.assertIn("proxy_set_header Host staging-nession.bestnathan.top;", conf)
 
