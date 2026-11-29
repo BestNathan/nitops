@@ -14,7 +14,7 @@ spec:
       labels:
         app: nginx-proxy
       annotations:
-        checksum/slb-reloader: "c98f440d6a850044946d490e2f93c20d42a603eb59b026ac9fb42c3cf4fba224"
+        checksum/slb-reloader: "8730d84a9b4126e0106b2231d7d5f3904058e6c81964adcc4e2676a9b0a471c0"
     spec:
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet

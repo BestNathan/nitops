@@ -214,3 +214,23 @@ if run_cycle; then echo 'broken certificate unexpectedly succeeded' >&2; exit 1;
 grep -q -- '-s reload' "$CALL_LOG"
 [ "$(cat "$STATE_DIR/verified-config-fingerprint")" = "$(config_fingerprint)" ]
 printf 'PASS: certificate failure does not block a valid config reload\n'
+
+# 14. Projected ConfigMap symlinks are fingerprinted and reload on change.
+mkdir -p "$TMP/projected/..data"
+printf 'server { listen 80; server_name projected1; }\n' \
+  > "$TMP/projected/..data/10-projected.conf"
+ln -s ..data/10-projected.conf "$TMP/projected/10-projected.conf"
+export CONF_DIR="$TMP/projected"
+reset_calls
+if ! run_config_once; then echo 'projected symlink config was not reloaded' >&2; exit 1; fi
+grep -q -- '-t' "$CALL_LOG"
+grep -q -- '-s reload' "$CALL_LOG"
+[ "$(cat "$STATE_DIR/verified-config-fingerprint")" = "$(config_fingerprint)" ]
+printf 'server { listen 80; server_name projected2; }\n' \
+  > "$TMP/projected/..data/10-projected.conf"
+reset_calls
+if ! run_config_once; then echo 'projected symlink content change was not reloaded' >&2; exit 1; fi
+grep -q -- '-t' "$CALL_LOG"
+grep -q -- '-s reload' "$CALL_LOG"
+[ "$(cat "$STATE_DIR/verified-config-fingerprint")" = "$(config_fingerprint)" ]
+printf 'PASS: projected ConfigMap symlinks are fingerprinted and reloaded\n'
