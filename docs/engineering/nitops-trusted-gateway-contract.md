@@ -1,9 +1,10 @@
 # nitops trusted gateway contract (SLB → Higress)
 
-Status: in-repo contract implemented; the 23 reviewed private hosts are promoted
-to full mode on 2026-11-29. Live per-node and negative evidence is recorded in
-the promotion readback referenced from nitops#17. HK/nsible-owned consumers and
-the remaining operational gates are listed below. Parent:
+Status: full mode promoted 2026-11-29. Live per-node, WSS, MCP/SSE, negative
+header/source and HK certificate/delivery evidence is recorded in
+`docs/engineering/inventory/2026-11-29-slb-higress-full-promotion.md`.
+Residual items (nested legacy SAN coverage, Higress L4 exact-source policy, HK
+failure-injection/renewal drills, #4588 retirement) are listed below. Parent:
 BestNathan/nession#4719. Child: nitops#17.
 
 This contract covers the nitops-owned private entrypoint only: LAN/VPN client ->
@@ -21,6 +22,7 @@ until the parent cutover retires it (#4588).
 | `components/slb/nginx-proxy/configmap-nession-http.yaml` | Rendered ConfigMap (full mode); mounted through a projected `nginx-sites` volume |
 | `scripts/slb/test_gateway_contract.py`, `tests/slb/test-nession-http-canary.sh` | Deterministic policy/render tests and real `nginx -t` |
 | `docs/engineering/inventory/2026-11-28-higress-slb-baseline.md` | Sanitized live baseline with timestamps, commands and observed source model |
+| `docs/engineering/inventory/2026-11-29-slb-higress-full-promotion.md` | Full-mode promotion readback: revisions, fingerprints, per-node probes, WSS/MCP/SSE, negatives, HK certificate/delivery and residual items |
 
 The fixture pins `BestNathan/nession@378794ddf00f61b28563a9068f89ed69c5369fa6`
 and the reviewed policy file hash. `gateway_contract.py verify-nession
@@ -129,6 +131,13 @@ on the HTTPS request, and the Nession title/route rather than
 `Welcome to Higress!`. Correlate the request in the Higress access log
 (`authority=<host>`, route-specific `route_name`, `response_code`, `request_id`).
 
+The 2026-11-29 readback recorded `200`/zero redirects for all 12 canonical
+first-level hosts on all four nodes, WSS 101 plus authenticated frames, and the
+MCP initialize/tools/SSE paths. The 11 nested legacy names route correctly but
+are outside the current `*.bestnathan.top` SAN, so ordinary-trust clients fail
+for those aliases; #4588 owns hostname retirement. See the promotion readback
+for the exact serials, fingerprints and request IDs.
+
 Rollback: set `mode` back to `canary` and re-render, or revert the ConfigMap
 commit. The sidecar reloads the previous file; no certificate, DNS or legacy
 router change is involved.
@@ -178,33 +187,38 @@ pod restart.
 | Cloudflare | — | — | nsible must determine idle/stream limits; do not promise indefinite streams |
 
 The MCP route already sets `higress.io/upstream-read-timeout: "86400"`; the SLB
-side now matches with 3600s and buffering off. `sse-beyond-60s` and WSS frames
-remain **Pending** live evidence in the parent gate.
+side matches with 3600s and buffering off. On 2026-11-29 WSS 101 plus
+authenticated frames and an SSE stream held for 65s (`retry: 3000`, colon
+heartbeats) were recorded through the private path in the promotion readback.
 
-## Pending operational gates
+## Operational gates
 
-All commands below require an authorized operator and the approved rollout; none
-is performed by this repository change.
+Gates 1–5 have live readback where noted. HK failure injection, renewal and
+rollback drills, and #4588 retirement remain owner-gated.
 
 1. **Off-path canary on every SLB node:** completed before promotion on
    2026-11-29 (200 and the Nession title on all four nodes) and retained as the
    rollback rendering; the canary alias is still not published.
-2. **MCP HTTP dependency (Nession/GitOps):** remove the `tls` block and
-   `higress.io/ssl-redirect: "true"` from `nession/nession-mcp-staging`
-   (separate Nession-reviewed change, #4708/#4588 order), then verify
-   `config_dump` has no `scheme_redirect` on the host's `:80` virtual host.
-   Only then run an authenticated MCP `initialize`/`tools/list` probe; capture a
-   unique request ID and do not replay unsafe POSTs.
-3. **Full private rollout:** `mode: full` is checked in and synced; probe all 23
-   hosts on every SLB node over ordinary-trust HTTPS (no `-k`); assert no loop,
-   the correct backend title/route, and `nhome.local` plus unrelated sites
-   unchanged. Record serials and request IDs in the promotion readback.
-4. **Negative source/header probes:** direct Higress `:31693` with a forged
-   `X-Forwarded-Proto: https`, unsigned `X-Forwarded-For`, a public/disabled
-   Host and a mismatched Host/SNI; record `403`/`404`/no-auth-bypass evidence and
-   confirm no query credentials in logs.
-5. **WSS/SSE:** WSS 101 plus frames through the private path; SSE beyond 60s
-   with the negotiated heartbeat (≤150s). HK/Cloudflare limits are nsible-owned.
+2. **MCP HTTP dependency (Nession/GitOps):** the live staging Ingress now sets
+   `higress.io/ssl-redirect: "false"` and keeps the `tls` block/SealedSecret for
+   #4588. Authenticated `initialize`/`tools/list` succeeded through Higress
+   `:31693` on all four nodes and through the HK public path; the legacy Origin
+   CA Secret remains load-bearing until the cross-repository receipt.
+3. **Full private rollout:** completed for the 12 canonical first-level hosts on
+   all four SLB nodes over ordinary trust (`200`, zero redirects, no loop);
+   `nhome.local` and unrelated sites were unchanged. The 11 nested legacy
+   aliases route but are outside the current `*.bestnathan.top` SAN; #4588 owns
+   hostname retirement. Exact serials and request IDs are in the readback.
+4. **Negative source/header probes:** forged XFP/XFF through the SLB are
+   replaced/ignored; direct Higress `:31693` with a forged XFP does not redirect
+   or bypass auth; public/disabled MCP hosts are excluded from the private block;
+   HK returns `403` for non-Cloudflare sources and `444` for private hosts. The
+   scoped Higress L4 exact-source policy remains unwired (NodePort/hostNetwork
+   SNAT residual risk); the query-token observation belongs to Nession/MCP log
+   policy.
+5. **WSS/SSE:** WSS 101 plus frames on all four nodes; SSE held for 65s with the
+   negotiated 3s retry and heartbeats. HK/Cloudflare stream limits remain
+   nsible-owned.
 6. **Legacy retirement:** only after the cross-repository receipt with
    `noRemainingConsumer: true`; #4588 owns the retirement. Keep the router
    `nession.conf` TLS path until then.

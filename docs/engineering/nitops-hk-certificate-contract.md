@@ -1,8 +1,9 @@
 # HK public SAN certificate contract
 
-Status: certificate/RBAC manifests and the delivery verifier are in the repo;
-actual issuance, token delivery and HK installation are **Pending** operator
-actions. Parent: BestNathan/nession#4719. Child: nitops#17.
+Status: both certificates are issued and Ready; the HK consumer has installed
+them and serves the expected serials. Restricted token-only delivery was
+verified. Renewal and rollback drills remain owner-gated **Pending**. Parent:
+BestNathan/nession#4719. Child: nitops#17.
 
 The SLB wildcard lifecycle from nitops#2 is unchanged. This contract adds
 narrowly scoped public certificates for the HK public entrance: one for the
@@ -49,6 +50,28 @@ Certificate/Issuer and writes no competing TLS Secret.
 The namespace, RBAC objects and Certificates carry sync waves `-10`, `10` and
 `20`, after the cert-manager CRDs/controller and before the fail-closed webhook.
 Each Certificate is the only writer of its own Secret.
+
+## Live readback — 2026-11-29
+
+| Property | Staging HK | Production HK | SLB wildcard |
+|---|---|---|---|
+| Ready / revision | True / 1 | True / 1 | True / 3 |
+| SAN | `staging-mcp-nession.bestnathan.top` | `mcp-nession.bestnathan.top` | `*.bestnathan.top` |
+| Serial | `05D4F65195A9C9E5E21EFADDA984718041DA` | `052D916FA35E0F43A534E15CC808E20D3EA0` | `069F7B1E8B50D8D2B055F9DF6BABD3B06321` |
+| notAfter | 2027-02-26T13:51:21Z | 2027-02-27T03:14:18Z | 2027-02-26T03:40:27Z |
+| renewalTime | 2027-01-27T13:51:21Z | 2027-01-28T03:14:18Z | 2027-01-27T03:40:27Z |
+| Public-key sha256 | `640adaea813039388f9ce9f4a2fab64818039682ecf98386786a889935a7e5f3` | `eaabb568d0b541add05cdb0ea9e5b8a78c700984b90ac285b2058834fbd6c7da` | `ee5c75c0d02cd048ab2e7edebdb6207781c2de2f27a645140a5819ec10f3339f` |
+
+The three public keys are distinct. Both HK served certificates matched their
+Secret serials under ordinary trust and the fullchain verified with
+`openssl verify`. Short-lived token-only API requests returned `200` for the
+intended Secret and `403` for the other HK Secret and for Secret listing, for
+both reader identities. HK stores each certificate in an atomic
+serial/key/config-named release directory with a `current` symlink and an
+`installed.json` (certificate and public-key sha256, serial, notAfter). Only the
+current release exists per host, and no rollback was exercised. Full details and
+request IDs are in the promotion readback:
+`docs/engineering/inventory/2026-11-29-slb-higress-full-promotion.md`.
 
 ## Restricted delivery identities
 
@@ -182,29 +205,27 @@ controller. The HK-side served-certificate probe is nsible-owned; it should
 probe SNI + normal trust and alert on serve failure or expiry, mirroring
 `LanSlbTlsProbeFailed`/`LanSlbCertificateExpiring`.
 
-## Pending checklist
+## Checklist and readback status
 
-1. **Issue and read back the certificate** (after the approved merge/sync):
-   `kubectl -n hk-gateway-tls get certificate hk-nession-public -o
-   jsonpath='{.status.conditions}'` → Ready True; read the Secret leaf serial
-   and expiry without printing key material.
-2. **Mint and deliver a token** over VPN; record the delivery identity
-   (SA name/UID), date and certificate serial. Never record the token.
-3. **HK installation** (nsible#1): TLS listener with this SAN, fullchain,
-   ordinary trust, atomic reload, served-serial readback. The HK public ACL and
-   Host/SNI consistency checks remain nsible-owned.
-4. **Record the receipt** `tls.hk` block from the verifier in the parent
-   `4719-parallel-cutover-readback.json`; `tls.hk.keyDistinctFromSlb` must be
-   true and `tls.slb.san` must still include `*.bestnathan.top`.
-5. **Rotation drill:** wait for or trigger a renewal in a controlled window,
-   verify the new serial is served, and record rollback readiness. Do not
-   delete the wildcard Secret or the legacy Origin CA consumer.
-6. **Production public activation (#4751, linked from #4529/#4719):** after this
-   manifest syncs, read back `hk-nession-production-public` Ready True and its
-   Secret leaf serial/expiry (no key material); mint the
-   `hk-production-cert-reader` token, deliver the production host material over
-   the restricted path and let nsible verify/install it with the staging HK and
-   SLB wildcard public-key fingerprints forbidden. Then run the protected
-   Cloudflare production plan/apply/ssl-apply and the HK vhost apply as
-   separate owner-gated steps. Keep the staging certificate, its SAN and its
-   delivery path unchanged.
+1. **Issue and read back the certificate** — done for both Certificates:
+   Ready True with the serials and renewal times in the table above.
+2. **Mint and deliver a token** — done with short-lived, token-only requests:
+   each reader fetched only its intended Secret (`200`) and received `403` for
+   the other HK Secret and Secret listing. Tokens were not recorded.
+3. **HK installation** (nsible#1) — done: both HK listeners serve the expected
+   serial under ordinary trust, the chain verifies, `nginx -t` succeeds, and
+   the release directories plus `current` symlinks are in place. The HK public
+   ACL and Host/SNI checks remain nsible-owned.
+4. **Record the receipt** — the nitops-side values (`keyDistinctFromSlb=true`
+   and the unchanged `*.bestnathan.top` SLB SAN) are in the 2026-11-29
+   promotion readback. The parent `4719-parallel-cutover-readback.json` receipt
+   is owner-owned and was part of the closed parent acceptance.
+5. **Rotation drill** — pending/owner-gated. Renewal is scheduled for
+   2027-01-27 (staging) and 2027-01-28 (production); no renewal was triggered.
+6. **Production public activation (#4751)** — done under the separate owner
+   approval: the production certificate is Ready and served on HK, its reader
+   identity delivered only the production Secret, and the protected Cloudflare
+   plan/apply/ssl-apply and HK vhost apply were owner-run. The staging
+   certificate, its SAN and its delivery path are unchanged. Extending the
+   Prometheus `cert-manager-hk` rules to the production Certificate remains a
+   separate reviewed follow-up.
