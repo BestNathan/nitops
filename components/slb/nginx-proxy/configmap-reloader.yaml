@@ -41,7 +41,9 @@ data:
 
     config_fingerprint() {
       [ -f "$MAIN_CONF" ] || return 1
-      files=$(find "$CONF_DIR" -maxdepth 1 -type f -name '*.conf' | sort)
+      # Projected ConfigMap volumes expose each key as a symlink into ..data/,
+      # so accept symlinks as well as regular files and let cat follow them.
+      files=$(find "$CONF_DIR" -maxdepth 1 \( -type f -o -type l \) -name '*.conf' | sort)
       [ -n "$files" ] || return 1
       # shellcheck disable=SC2086
       cat "$MAIN_CONF" $files 2>/dev/null | sha256sum | cut -d' ' -f1
