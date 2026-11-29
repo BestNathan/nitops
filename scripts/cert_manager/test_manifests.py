@@ -158,6 +158,75 @@ class ManifestContracts(unittest.TestCase):
                     writers.append(str(path))
         self.assertEqual(writers, [])
 
+    def test_hk_production_certificate_is_separate_and_narrowly_scoped(self):
+        # #4751: the production public host has its own Certificate, Secret and
+        # delivery identity; it never shares the staging HK or SLB wildcard key.
+        staging = yaml.safe_load(
+            (ROOT / "components/cert-manager/hk-gateway-tls/"
+             "certificate-hk-nession-public.yaml").read_text())
+        production = yaml.safe_load(
+            (ROOT / "components/cert-manager/hk-gateway-tls/"
+             "certificate-hk-nession-production-public.yaml").read_text())
+        self.assertEqual(production["kind"], "Certificate")
+        self.assertEqual(production["metadata"]["name"], "hk-nession-production-public")
+        self.assertEqual(production["metadata"]["namespace"], "hk-gateway-tls")
+        self.assertEqual(
+            production["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "20")
+        spec = production["spec"]
+        self.assertEqual(spec["secretName"], "hk-nession-production-public-tls")
+        self.assertNotEqual(spec["secretName"], "bestnathan-top-tls")
+        self.assertNotEqual(spec["secretName"], staging["spec"]["secretName"])
+        self.assertEqual(spec["issuerRef"], {
+            "name": "letsencrypt-production",
+            "kind": "ClusterIssuer",
+            "group": "cert-manager.io",
+        })
+        self.assertEqual(spec["dnsNames"], ["mcp-nession.bestnathan.top"])
+        self.assertFalse(any("*" in name for name in spec["dnsNames"]))
+        self.assertEqual(spec["privateKey"]["rotationPolicy"], "Always")
+        self.assertEqual(spec["duration"], "2160h")
+        self.assertEqual(spec["renewBefore"], "720h")
+
+        role = yaml.safe_load(
+            (ROOT / "components/cert-manager/hk-gateway-tls/"
+             "role-hk-production-cert-reader.yaml").read_text())
+        self.assertEqual(role["metadata"]["namespace"], "hk-gateway-tls")
+        self.assertEqual(len(role["rules"]), 1)
+        self.assertEqual(role["rules"][0]["resources"], ["secrets"])
+        self.assertEqual(
+            role["rules"][0]["resourceNames"], ["hk-nession-production-public-tls"])
+        self.assertEqual(role["rules"][0]["verbs"], ["get"])
+        binding = yaml.safe_load(
+            (ROOT / "components/cert-manager/hk-gateway-tls/"
+             "rolebinding-hk-production-cert-reader.yaml").read_text())
+        self.assertEqual(binding["roleRef"]["name"], "hk-production-cert-reader")
+        self.assertEqual(binding["subjects"], [{
+            "kind": "ServiceAccount",
+            "name": "hk-production-cert-reader",
+            "namespace": "hk-gateway-tls",
+        }])
+        service_account = yaml.safe_load(
+            (ROOT / "components/cert-manager/hk-gateway-tls/"
+             "serviceaccount-hk-production-cert-reader.yaml").read_text())
+        self.assertEqual(
+            service_account["metadata"]["name"], "hk-production-cert-reader")
+
+        # No static Secret/SealedSecret writer and no SLB mount of the
+        # production HK secret; cert-manager remains the only writer.
+        writers = []
+        for path in ROOT.glob("components/**/*.yaml"):
+            for item in docs(str(path.relative_to(ROOT))):
+                if (item.get("kind") in {"Secret", "SealedSecret"} and
+                        item.get("metadata", {}).get("name") ==
+                        "hk-nession-production-public-tls"):
+                    writers.append(str(path))
+        self.assertEqual(writers, [])
+        slb_text = "\n".join(
+            path.read_text()
+            for path in (ROOT / "components/slb").rglob("*.yaml")
+        )
+        self.assertNotIn("hk-nession-production-public-tls", slb_text)
+
     def test_cloudflare_secret_is_strict_sealed_token(self):
         sealed = docs("components/cert-manager/secrets/*.yaml")
         self.assertEqual(len(sealed), 1)
