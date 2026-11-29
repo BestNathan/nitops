@@ -4,10 +4,13 @@ Status: certificate/RBAC manifests and the delivery verifier are in the repo;
 actual issuance, token delivery and HK installation are **Pending** operator
 actions. Parent: BestNathan/nession#4719. Child: nitops#17.
 
-The SLB wildcard lifecycle from nitops#2 is unchanged. This contract adds a
-second, narrowly scoped public certificate for the HK public entrance. The two
-keys are distinct: the LAN wildcard private key is never copied to the public
-host.
+The SLB wildcard lifecycle from nitops#2 is unchanged. This contract adds
+narrowly scoped public certificates for the HK public entrance: one for the
+staging MCP host and, under the separately approved production public activation
+(BestNathan/nession#4751, linked from #4529/#4719), a second one whose SAN is
+only `mcp-nession.bestnathan.top`. Every key is distinct: the LAN wildcard
+private key is never copied to the public host, and the production HK key is
+distinct from both the staging HK key and the wildcard.
 
 ## Ownership split
 
@@ -21,32 +24,47 @@ host.
 No second certificate controller or issuer is introduced. Nession owns no
 Certificate/Issuer and writes no competing TLS Secret.
 
-## Certificate
+## Certificates
 
 `components/cert-manager/hk-gateway-tls/certificate-hk-nession-public.yaml`:
 
 - namespace `hk-gateway-tls`, name `hk-nession-public`;
 - Secret `hk-nession-public-tls` (distinct from `slb/bestnathan-top-tls`);
 - `ClusterIssuer letsencrypt-production` (existing DNS-01 Cloudflare solver);
-- one DNS SAN: `staging-mcp-nession.bestnathan.top` — no wildcard, no production
-  MCP host while #4529 remains dormant. Adding `mcp-nession.bestnathan.top`
-  requires a separately reviewed Certificate change after production activation
-  approval;
+- one DNS SAN: `staging-mcp-nession.bestnathan.top` — no wildcard;
 - `duration: 2160h`, `renewBefore: 720h` (renewal starts 30 days before expiry),
   `privateKey.rotationPolicy: Always` (new key on every renewal).
 
-The namespace, RBAC objects and Certificate carry sync waves `-10`, `10` and
-`20`, after the cert-manager CRDs/controller and before the fail-closed webhook.
-The Certificate is the only writer of `hk-nession-public-tls`.
+`components/cert-manager/hk-gateway-tls/certificate-hk-nession-production-public.yaml`:
 
-## Restricted delivery identity
+- namespace `hk-gateway-tls`, name `hk-nession-production-public`;
+- Secret `hk-nession-production-public-tls` (distinct from
+  `hk-nession-public-tls` and `slb/bestnathan-top-tls`);
+- same issuer, `duration: 2160h`, `renewBefore: 720h` and
+  `privateKey.rotationPolicy: Always`;
+- one DNS SAN: `mcp-nession.bestnathan.top` — no wildcard, no other host.
+  The activation approval is Nession#4751; the certificate is not a general
+  wildcard or multi-host certificate.
+
+The namespace, RBAC objects and Certificates carry sync waves `-10`, `10` and
+`20`, after the cert-manager CRDs/controller and before the fail-closed webhook.
+Each Certificate is the only writer of its own Secret.
+
+## Restricted delivery identities
 
 `hk-gateway-tls/hk-cert-reader`:
 
 - ServiceAccount, Role and RoleBinding in `hk-gateway-tls`;
 - the Role grants only `get` on `secrets`, and only `resourceNames:
-  ["hk-nession-public-tls"]`;
-- the identity cannot read the SLB wildcard or any other Secret.
+  ["hk-nession-public-tls"]`.
+
+`hk-gateway-tls/hk-production-cert-reader`:
+
+- ServiceAccount, Role and RoleBinding in `hk-gateway-tls`;
+- the Role grants only `get` on `secrets`, and only `resourceNames:
+  ["hk-nession-production-public-tls"]`;
+- the identity cannot read the staging HK Secret, the SLB wildcard or any other
+  Secret.
 
 A bearer token is **not** stored in Git. Mint it at delivery time, over the
 protected VPN path, and record only the delivery identity and certificate
@@ -55,6 +73,8 @@ serial/fingerprint — never the token:
 ```sh
 # Preferred: short-lived token (re-mint per delivery window).
 kubectl -n hk-gateway-tls create token hk-cert-reader --duration=24h
+# Production host delivery uses its own restricted identity (#4751).
+kubectl -n hk-gateway-tls create token hk-production-cert-reader --duration=24h
 
 # Only if automation requires a stable in-cluster credential: create a
 # service-account-token Secret (the router-cert-reader pattern) and rotate it
@@ -88,7 +108,20 @@ python3 scripts/cert_manager/verify_hk_cert.py \
   --expected-host staging-mcp-nession.bestnathan.top \
   --slb-cert /path/to/slb-wildcard.crt \
   --workflow <authenticated-workflow> --run-id <run-id> --pretty
+
+# Production host (#4751): same verifier with the production SAN.
+python3 scripts/cert_manager/verify_hk_cert.py \
+  --cert tls.crt --key tls.key \
+  --ca-bundle /etc/ssl/certs/ca-certificates.crt \
+  --expected-host mcp-nession.bestnathan.top \
+  --slb-cert /path/to/slb-wildcard.crt \
+  --workflow <authenticated-workflow> --run-id <run-id> --pretty
 ```
+
+The HK consumer (`nsible scripts/hk_gateway/install_cert.py
+--forbidden-key-sha256 ...`) additionally rejects the staging HK public-key
+fingerprint for the production target, so the two public hosts can never share
+a key.
 
 The verifier enforces: fullchain, exactly one DNS SAN equal to the expected host
 and not a wildcard, chain trust against the CA bundle, certificate/key match,
@@ -130,13 +163,19 @@ The consumer must not restart the VPN/gost path for a certificate change
 ## Monitoring
 
 `components/observability/prometheus/configmap-rules.yaml` adds group
-`cert-manager-hk`:
+`cert-manager-hk` for `hk-nession-public`:
 
 - `HkPublicCertificateNotReady` — Ready condition != True for 5m (critical);
 - `HkPublicCertificateExpiring` — inside 21 days for 15m (warning; renewal
   starts at 30 days, leaving ~9 days to intervene);
 - `HkPublicCertificateMetricsAbsent` — cert-manager metric absent for 5m
   (critical).
+
+Extending the ready/expiry/absent rules to
+`hk-nession-production-public` is a separate reviewed follow-up so this
+activation does not roll the unrelated Prometheus workload merely to add an
+alert. Until then, the production certificate is monitored by the HK consumer
+status checks and the operator readback below.
 
 The existing `CertManagerScrapeDown` and `CertManagerSyncErrors` cover the
 controller. The HK-side served-certificate probe is nsible-owned; it should
@@ -160,5 +199,12 @@ probe SNI + normal trust and alert on serve failure or expiry, mirroring
 5. **Rotation drill:** wait for or trigger a renewal in a controlled window,
    verify the new serial is served, and record rollback readiness. Do not
    delete the wildcard Secret or the legacy Origin CA consumer.
-6. **Keep production MCP dormant** until #4529 is separately approved; do not
-   add `mcp-nession.bestnathan.top` to this Certificate before that.
+6. **Production public activation (#4751, linked from #4529/#4719):** after this
+   manifest syncs, read back `hk-nession-production-public` Ready True and its
+   Secret leaf serial/expiry (no key material); mint the
+   `hk-production-cert-reader` token, deliver the production host material over
+   the restricted path and let nsible verify/install it with the staging HK and
+   SLB wildcard public-key fingerprints forbidden. Then run the protected
+   Cloudflare production plan/apply/ssl-apply and the HK vhost apply as
+   separate owner-gated steps. Keep the staging certificate, its SAN and its
+   delivery path unchanged.
