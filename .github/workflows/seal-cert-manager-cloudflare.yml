@@ -11,7 +11,6 @@ run-name: Seal cert-manager Cloudflare bootstrap ${{ inputs.bootstrap_id }}
 
 permissions:
   contents: read
-  packages: read
 
 concurrency:
   group: cert-manager-cloudflare-bootstrap
@@ -55,11 +54,10 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: BestNathan/nession
-          ref: 7c9ebe2b28c2478eec7d372a015196576a7d3745
+          ref: 798f24780d720ec347be080e4a59ee8936617ce3
           path: nession-cf-install
           sparse-checkout: |
             scripts/ci/install-cf.sh
-            scripts/ci/cf-command-contract.sh
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -68,14 +66,21 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends erofs-utils
 
-      - name: Install verified immutable cf toolchain (no Cloudflare secret)
-        env:
-          GHCR_ACTOR: ${{ github.actor }}
-          GHCR_TOKEN: ${{ github.token }}
+      - name: Install verified public immutable cf toolchain (no secrets)
         run: bash nession-cf-install/scripts/ci/install-cf.sh
 
-      - name: Verify native cf commands offline
-        run: bash nession-cf-install/scripts/ci/cf-command-contract.sh
+      - name: Verify native cf inventory commands offline
+        run: |
+          set -euo pipefail
+          home="$(mktemp -d)"
+          trap 'rm -rf "$home"' EXIT
+          cd "$home"
+          env -i PATH="$PATH" HOME="$home" CI=1 NO_COLOR=1 DO_NOT_TRACK=1 \
+            cf zones list --name bestnathan.top --status active --page 1 --per-page 50 --dry-run \
+            | jq -e '.method == "GET" and .url == "https://api.cloudflare.com/client/v4/zones"' >/dev/null
+          env -i PATH="$PATH" HOME="$home" CI=1 NO_COLOR=1 DO_NOT_TRACK=1 \
+            cf dns records list --zone aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --page 1 --per-page 100 --dry-run \
+            | jq -e '.method == "GET" and .url == "https://api.cloudflare.com/client/v4/zones/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/dns_records"' >/dev/null
 
       - name: Seal Cloudflare credential
         shell: bash
