@@ -11,6 +11,7 @@ run-name: Seal cert-manager Cloudflare bootstrap ${{ inputs.bootstrap_id }}
 
 permissions:
   contents: read
+  packages: read
 
 concurrency:
   group: cert-manager-cloudflare-bootstrap
@@ -21,7 +22,7 @@ jobs:
     name: Offline seal and sanitized DNS inventory
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - name: Checkout reviewed public sealing certificate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -44,6 +45,37 @@ jobs:
             -C "$RUNNER_TEMP/bin" kubeseal
           chmod 700 "$RUNNER_TEMP/bin/kubeseal"
           "$RUNNER_TEMP/bin/kubeseal" --version
+
+      - name: Setup Node runtime for pinned cf
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+
+      - name: Checkout reviewed Nession cf installation script
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: BestNathan/nession
+          ref: 7c9ebe2b28c2478eec7d372a015196576a7d3745
+          path: nession-cf-install
+          sparse-checkout: |
+            scripts/ci/install-cf.sh
+            scripts/ci/cf-command-contract.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Install EROFS extraction utility
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends erofs-utils
+
+      - name: Install verified immutable cf toolchain (no Cloudflare secret)
+        env:
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: bash nession-cf-install/scripts/ci/install-cf.sh
+
+      - name: Verify native cf commands offline
+        run: bash nession-cf-install/scripts/ci/cf-command-contract.sh
 
       - name: Seal Cloudflare credential
         shell: bash
@@ -119,49 +151,101 @@ jobs:
           import base64
           import json
           import os
-          import urllib.parse
-          import urllib.request
+          import re
+          import subprocess
+          import tempfile
           from pathlib import Path
 
           token = os.environ["CLOUDFLARE_API_TOKEN"]
-          base_url = "https://api.cloudflare.com/client/v4"
 
-          def get(path):
-              request = urllib.request.Request(
-                  base_url + path,
-                  headers={
-                      "Authorization": f"Bearer {token}",
-                      "Accept": "application/json",
-                      "User-Agent": "nitops-cert-manager-bootstrap",
-                  },
+          # Direct native cf commands; no HTTP client or provider abstraction.
+          # The scoped credential is never included in argv or printed output.
+          with tempfile.TemporaryDirectory(prefix="nitops-cf-") as home:
+              env = {
+                  "PATH": os.environ["PATH"],
+                  "HOME": home,
+                  "XDG_CONFIG_HOME": home,
+                  "XDG_CACHE_HOME": home,
+                  "CLOUDFLARE_API_TOKEN": token,
+                  "CI": "1",
+                  "NO_COLOR": "1",
+                  "DO_NOT_TRACK": "1",
+                  "CF_NO_UPDATE_NOTIFIER": "1",
+              }
+
+              def read_list(args, page):
+                  try:
+                      proc = subprocess.run(
+                          ["cf", *args, "--page", str(page), "--per-page", "100"],
+                          cwd=home, env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, check=True, timeout=45,
+                      )
+                      items = json.loads(proc.stdout)
+                      meta_lines = [
+                          line.removeprefix("result_info: ")
+                          for line in proc.stderr.splitlines()
+                          if line.startswith("result_info: ")
+                      ]
+                      if len(meta_lines) != 1:
+                          raise ValueError("pagination unavailable")
+                      meta = json.loads(meta_lines[0])
+                      if (
+                          not isinstance(items, list)
+                          or meta.get("page") != page
+                          or meta.get("count") != len(items)
+                          or type(meta.get("total_count")) is not int
+                          or type(meta.get("total_pages")) is not int
+                          or meta["total_count"] < 0
+                          or not 0 <= meta["total_pages"] <= 100
+                      ):
+                          raise ValueError("invalid pagination")
+                      return items, meta
+                  except (ValueError, TypeError, AttributeError, subprocess.SubprocessError, OSError):
+                      raise RuntimeError("Cloudflare CLI inventory failed or incomplete") from None
+
+              zones, info = read_list(
+                  ["zones", "list", "--name", "bestnathan.top", "--status", "active"], 1
               )
-              with urllib.request.urlopen(request, timeout=20) as response:
-                  document = json.load(response)
-              if not document.get("success"):
-                  raise RuntimeError("Cloudflare API request failed")
-              return document
+              if (
+                  len(zones) != 1
+                  or info["total_count"] != 1
+                  or info["total_pages"] != 1
+                  or zones[0].get("name") != "bestnathan.top"
+                  or zones[0].get("status") != "active"
+                  or not re.fullmatch(r"[0-9a-fA-F]{32}", zones[0].get("id", ""))
+              ):
+                  raise RuntimeError("Expected exactly one active bestnathan.top Zone")
+              zone_id = zones[0]["id"]
 
-          zones = get("/zones?name=bestnathan.top&status=active")["result"]
-          if (
-              len(zones) != 1
-              or zones[0]["name"] != "bestnathan.top"
-              or zones[0]["status"] != "active"
-          ):
-              raise RuntimeError("Expected exactly one active bestnathan.top Zone")
-          zone_id = zones[0]["id"]
-
-          records = []
-          page = 1
-          while True:
-              query = urllib.parse.urlencode({"per_page": 100, "page": page})
-              document = get(f"/zones/{zone_id}/dns_records?{query}")
-              records.extend(
-                  {"name": record["name"], "type": record["type"]}
-                  for record in document["result"]
-              )
-              if page >= document["result_info"]["total_pages"]:
-                  break
-              page += 1
+              records = []
+              seen = set()
+              expected = None
+              for page in range(1, 101):
+                  items, meta = read_list(["dns", "records", "list", "--zone", zone_id], page)
+                  totals = (meta["total_count"], meta["total_pages"])
+                  if expected is None:
+                      expected = totals
+                  elif totals != expected:
+                      raise RuntimeError("DNS inventory changed during pagination")
+                  for item in items:
+                      record_id = item.get("id", "")
+                      if (
+                          not re.fullmatch(r"[0-9a-fA-F]{32}", record_id)
+                          or record_id in seen
+                          or not isinstance(item.get("name"), str)
+                          or not isinstance(item.get("type"), str)
+                      ):
+                          raise RuntimeError("Invalid or duplicate DNS record")
+                      seen.add(record_id)
+                      records.append({"name": item["name"], "type": item["type"]})
+                  if page >= max(1, meta["total_pages"]):
+                      if len(records) != meta["total_count"]:
+                          raise RuntimeError("Incomplete DNS inventory")
+                      break
+                  if not items:
+                      raise RuntimeError("Incomplete DNS inventory")
+              else:
+                  raise RuntimeError("DNS pagination limit exceeded")
 
           records.sort(key=lambda item: (item["name"], item["type"]))
           output = Path("dist/cloudflare-records.json")
