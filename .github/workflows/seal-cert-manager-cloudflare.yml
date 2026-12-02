@@ -173,10 +173,10 @@ jobs:
                   "CF_NO_UPDATE_NOTIFIER": "1",
               }
 
-              def read_list(args, page):
+              def read_list(args, page, per_page=100):
                   try:
                       proc = subprocess.run(
-                          ["cf", *args, "--page", str(page), "--per-page", "100"],
+                          ["cf", *args, "--page", str(page), "--per-page", str(per_page)],
                           cwd=home, env=env, stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, check=True, timeout=45,
                       )
@@ -204,7 +204,7 @@ jobs:
                       raise RuntimeError("Cloudflare CLI inventory failed or incomplete") from None
 
               zones, info = read_list(
-                  ["zones", "list", "--name", "bestnathan.top", "--status", "active"], 1
+                  ["zones", "list", "--name", "bestnathan.top", "--status", "active"], 1, per_page=50
               )
               if (
                   len(zones) != 1
